@@ -100,8 +100,28 @@ export const getUserDetails = async (req, res) => {
   }
 };
 
+// Fetch all employees
+export const getAllEmployees = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      "SELECT id, name, email, mobile, userType, isManager FROM users"
+    );
+
+    res.status(200).json({
+      success: true,
+      employees: rows,
+    });
+  } catch (error) {
+    console.error("Error fetching employees:", error);
+    res.status(500).json({ success: false, message: "Internal server error" });
+  }
+};
+
+
+
 export default {
   addEmployee,
   login,
-  getUserDetails
+  getUserDetails,
+  getAllEmployees
 };

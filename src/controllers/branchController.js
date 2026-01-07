@@ -1,219 +1,319 @@
 import { pool } from '../config/db.js';
 
+// Get all branches with detailed statistics
 export const getAllBranches = async (req, res) => {
   try {
-    const isAuthenticated = !!req.user;
-    
-    let query = `
+    const [branches] = await pool.query(`
       SELECT 
-        id, 
-        name, 
-        description,
-        created_at
-      FROM branches 
-      ORDER BY name
-    `;
-    
-    const [branches] = await pool.query(query);
-    
-    // If authenticated, add statistics
-    const branchesWithData = await Promise.all(
-      branches.map(async (branch) => {
-        const basicData = {
-          id: branch.id,
-          name: branch.name,
-          description: branch.description,
-          created_at: branch.created_at
-        };
-        
-        if (isAuthenticated) {
-          const [stats] = await pool.query(`
-            SELECT 
-              COUNT(DISTINCT i.id) as total_items,
-              SUM(i.quantity) as total_quantity,
-              COUNT(DISTINCT i.category_id) as categories_count,
-              MAX(i.last_updated) as last_updated
-            FROM items i
-            WHERE i.branch_id = ?
-          `, [branch.id]);
-          
-          return {
-            ...basicData,
-            stats: {
-              items: stats[0].total_items || 0,
-              quantity: stats[0].total_quantity || 0,
-              categories: stats[0].categories_count || 0,
-              last_updated: stats[0].last_updated
-            }
-          };
-        }
-        
-        return basicData;
-      })
-    );
-    
-    res.json({
+        b.*,
+        COALESCE(COUNT(t.id), 0) as total_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0) as pending_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'in-progress' THEN 1 ELSE 0 END), 0) as progress_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END), 0) as completed_tasks,
+        COALESCE(SUM(CASE WHEN t.deadline < CURDATE() AND t.status != 'completed' THEN 1 ELSE 0 END), 0) as overdue_tasks,
+        u.name as manager_name
+      FROM branches b
+      LEFT JOIN tasks t ON b.id = t.branch_id
+      LEFT JOIN users u ON b.manager_id = u.id
+      GROUP BY b.id
+      ORDER BY b.name
+    `);
+
+    // Format the response
+    const formattedBranches = branches.map(branch => ({
+      id: branch.id,
+      name: branch.name,
+      code: branch.code,
+      color: branch.color,
+      icon: branch.icon,
+      description: branch.description,
+      manager_name: branch.manager_name,
+      tasks: branch.total_tasks,
+      pending: branch.pending_tasks,
+      progress: branch.progress_tasks,
+      completed: branch.completed_tasks,
+      overdue: branch.overdue_tasks,
+      created_at: branch.created_at
+    }));
+
+    res.status(200).json({
       success: true,
-      authenticated: isAuthenticated,
-      data: branchesWithData
+      branches: formattedBranches,
+      count: formattedBranches.length
     });
   } catch (error) {
-    console.error('Get branches error:', error);
-    res.status(500).json({ 
+    console.error('Error fetching branches:', error);
+    res.status(500).json({
       success: false,
-      message: error.message 
+      message: 'Failed to fetch branches',
+      error: error.message
     });
   }
 };
 
-export const getBranch = async (req, res) => {
+// Get single branch by ID
+export const getBranchById = async (req, res) => {
   try {
-    const { branchId } = req.params;
-    const isAuthenticated = !!req.user;
+    const { id } = req.params;
     
-    const [branches] = await pool.query(
-      'SELECT * FROM branches WHERE id = ?', 
-      [branchId]
-    );
-    
+    const [branches] = await pool.query(`
+      SELECT 
+        b.*,
+        COALESCE(COUNT(t.id), 0) as total_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0) as pending_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'in-progress' THEN 1 ELSE 0 END), 0) as progress_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END), 0) as completed_tasks,
+        u.name as manager_name
+      FROM branches b
+      LEFT JOIN tasks t ON b.id = t.branch_id
+      LEFT JOIN users u ON b.manager_id = u.id
+      WHERE b.id = ?
+      GROUP BY b.id
+    `, [id]);
+
     if (branches.length === 0) {
-      return res.status(404).json({ 
+      return res.status(404).json({
         success: false,
-        message: 'Branch not found' 
+        message: 'Branch not found'
       });
     }
-    
-    const branch = branches[0];
-    
-    // Get categories for this branch
-    const [categories] = await pool.query(`
-      SELECT 
-        c.*,
-        COUNT(i.id) as item_count,
-        SUM(i.quantity) as total_quantity
-      FROM categories c
-      LEFT JOIN items i ON c.id = i.category_id AND i.branch_id = ?
-      GROUP BY c.id
-      ORDER BY c.name
-    `, [branchId]);
-    
-    const response = {
-      ...branch,
-      categories: categories.map(cat => ({
-        id: cat.id,
-        name: cat.name,
-        description: cat.description,
-        item_count: cat.item_count,
-        total_quantity: cat.total_quantity
-      }))
+
+    const branch = {
+      ...branches[0],
+      tasks: branches[0].total_tasks || 0,
+      pending: branches[0].pending_tasks || 0,
+      progress: branches[0].progress_tasks || 0,
+      completed: branches[0].completed_tasks || 0
     };
-    
-    // Add detailed stats if authenticated
-    if (isAuthenticated) {
-      const [stats] = await pool.query(`
-        SELECT 
-          COUNT(DISTINCT i.id) as total_items,
-          SUM(i.quantity) as total_quantity,
-          COUNT(DISTINCT i.category_id) as categories_count,
-          COUNT(CASE WHEN i.quantity = 0 THEN 1 END) as out_of_stock,
-          COUNT(CASE WHEN i.quantity <= 5 AND i.quantity > 0 THEN 1 END) as low_stock
-        FROM items i
-        WHERE i.branch_id = ?
-      `, [branchId]);
-      
-      response.stats = stats[0];
-    }
-    
-    res.json({
+
+    res.status(200).json({
       success: true,
-      authenticated: isAuthenticated,
-      data: response
+      branch
     });
   } catch (error) {
-    console.error('Get branch error:', error);
-    res.status(500).json({ 
+    console.error('Error fetching branch:', error);
+    res.status(500).json({
       success: false,
-      message: error.message 
+      message: 'Failed to fetch branch'
     });
   }
 };
 
+// Create new branch (Admin only)
 export const createBranch = async (req, res) => {
-  if (!req.user) {
-    return res.status(401).json({ 
-      success: false,
-      message: 'Authentication required' 
-    });
-  }
-  
-  if (req.user.userType !== 'admin') {
-    return res.status(403).json({ 
-      success: false,
-      message: 'Admin access required' 
-    });
-  }
-  
   try {
-    const { name, description } = req.body; // Removed location parameter
+    const { name, code, color, icon, description, manager_id } = req.body;
     
     if (!name) {
-      return res.status(400).json({ 
+      return res.status(400).json({
         success: false,
-        message: 'Branch name is required' 
+        message: 'Branch name is required'
       });
     }
+
+    // Set default values
+    const branchColor = color || '#4F46E5';
+    const branchIcon = icon || '🏢';
     
     const [result] = await pool.query(
-      'INSERT INTO branches (name, description) VALUES (?, ?)',
-      [name, description || null]
+      `INSERT INTO branches (name, code, color, icon, description, manager_id) 
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [name, code, branchColor, branchIcon, description, manager_id]
     );
-    
-    const [newBranch] = await pool.query(
-      'SELECT * FROM branches WHERE id = ?',
-      [result.insertId]
-    );
-    
+
+    // Get the created branch
+    const [branches] = await pool.query('SELECT * FROM branches WHERE id = ?', [result.insertId]);
+
     res.status(201).json({
       success: true,
       message: 'Branch created successfully',
-      data: newBranch[0]
+      branch: branches[0]
     });
   } catch (error) {
-    console.error('Create branch error:', error);
-    res.status(500).json({ 
+    console.error('Error creating branch:', error);
+    
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(400).json({
+        success: false,
+        message: 'Branch name already exists'
+      });
+    }
+
+    res.status(500).json({
       success: false,
-      message: error.message 
+      message: 'Failed to create branch',
+      error: error.message
     });
   }
 };
 
-
-// Add to branchController.js
-export const getBranchCategories = async (req, res) => {
+// Update branch
+export const updateBranch = async (req, res) => {
   try {
-    const { branchId } = req.params;
+    const { id } = req.params;
+    const { name, code, color, icon, description, manager_id } = req.body;
     
-    const [categories] = await pool.query(`
-      SELECT 
-        c.*,
-        COUNT(i.id) as item_count,
-        SUM(i.quantity) as total_quantity,
-        COUNT(CASE WHEN i.quantity <= 5 THEN 1 END) as low_stock_count
-      FROM categories c
-      LEFT JOIN items i ON c.id = i.category_id AND i.branch_id = ?
-      GROUP BY c.id
-      ORDER BY c.name
-    `, [branchId]);
-    
-    res.json({
+    const [result] = await pool.query(
+      `UPDATE branches 
+       SET name = ?, code = ?, color = ?, icon = ?, description = ?, manager_id = ?
+       WHERE id = ?`,
+      [name, code, color, icon, description, manager_id, id]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Branch not found'
+      });
+    }
+
+    res.status(200).json({
       success: true,
-      data: categories
+      message: 'Branch updated successfully'
     });
   } catch (error) {
-    console.error('Get branch categories error:', error);
-    res.status(500).json({ 
+    console.error('Error updating branch:', error);
+    res.status(500).json({
       success: false,
-      message: error.message 
+      message: 'Failed to update branch'
     });
   }
+};
+
+// Delete branch
+export const deleteBranch = async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const [result] = await pool.query('DELETE FROM branches WHERE id = ?', [id]);
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Branch not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Branch deleted successfully'
+    });
+  } catch (error) {
+    console.error('Error deleting branch:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to delete branch'
+    });
+  }
+};
+
+// Get branch statistics
+export const getBranchStats = async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const [stats] = await pool.query(`
+      SELECT 
+        b.*,
+        COALESCE(COUNT(t.id), 0) as total_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0) as pending_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'in-progress' THEN 1 ELSE 0 END), 0) as progress_tasks,
+        COALESCE(SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END), 0) as completed_tasks,
+        COALESCE(SUM(CASE WHEN t.priority = 'high' THEN 1 ELSE 0 END), 0) as high_priority,
+        COALESCE(SUM(CASE WHEN t.priority = 'medium' THEN 1 ELSE 0 END), 0) as medium_priority,
+        COALESCE(SUM(CASE WHEN t.priority = 'low' THEN 1 ELSE 0 END), 0) as low_priority,
+        COALESCE(SUM(CASE WHEN t.deadline < CURDATE() AND t.status != 'completed' THEN 1 ELSE 0 END), 0) as overdue_tasks,
+        COALESCE(AVG(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END) * 100, 0) as completion_rate
+      FROM branches b
+      LEFT JOIN tasks t ON b.id = t.branch_id
+      WHERE b.id = ?
+      GROUP BY b.id
+    `, [id]);
+
+    if (stats.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Branch not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      stats: stats[0]
+    });
+  } catch (error) {
+    console.error('Error fetching branch stats:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch branch statistics'
+    });
+  }
+};
+
+// Get tasks for a specific branch
+export const getBranchTasks = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, priority } = req.query;
+    
+    let query = `
+      SELECT 
+        t.*,
+        b.name as branch_name,
+        b.color as branch_color,
+        b.icon as branch_icon,
+        au.name as assign_to_name,
+        ab.name as assign_by_name,
+        au.email as assign_to_email,
+        DATEDIFF(t.deadline, CURDATE()) as days_left
+      FROM tasks t
+      LEFT JOIN branches b ON t.branch_id = b.id
+      LEFT JOIN users au ON t.assigned_to = au.id
+      LEFT JOIN users ab ON t.assigned_by = ab.id
+      WHERE t.branch_id = ?
+    `;
+    
+    const params = [id];
+    
+    if (status) {
+      query += ' AND t.status = ?';
+      params.push(status);
+    }
+    
+    if (priority) {
+      query += ' AND t.priority = ?';
+      params.push(priority);
+    }
+    
+    query += ' ORDER BY t.priority DESC, t.deadline ASC';
+    
+    const [tasks] = await pool.query(query, params);
+
+    res.status(200).json({
+      success: true,
+      tasks: tasks.map(task => ({
+        ...task,
+        is_overdue: task.days_left < 0,
+        is_urgent: task.days_left >= 0 && task.days_left <= 2
+      })),
+      count: tasks.length
+    });
+  } catch (error) {
+    console.error('Error fetching branch tasks:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch branch tasks'
+    });
+  }
+};
+
+// Export all functions
+export default {
+  getAllBranches,
+  getBranchById,
+  createBranch,
+  updateBranch,
+  deleteBranch,
+  getBranchStats,
+  getBranchTasks
 };

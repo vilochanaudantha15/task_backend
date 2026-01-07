@@ -59,5 +59,9 @@ router.post("/login", upload.none(), employeeController.login);
 
 // Protected routes (authentication required)
 router.get("/get-userDetails", authenticateToken, employeeController.getUserDetails);
+// Protected route to fetch all employees
+router.get("/all-employees", authenticateToken, employeeController.getAllEmployees);
+
+
 
 export default router;

@@ -1,16 +1,26 @@
 import express from 'express';
-import { 
-  getAllBranches, 
-  getBranch, 
-  getBranchCategories 
+import {
+  getAllBranches,
+  getBranchById,
+  createBranch,
+  updateBranch,
+  deleteBranch,
+  getBranchStats,
+  getBranchTasks
 } from '../controllers/branchController.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// All GET routes work for both public and authenticated users
-router.get('/', authenticateToken, getAllBranches);
-router.get('/:branchId', authenticateToken, getBranch);
-router.get('/:branchId/categories', authenticateToken, getBranchCategories);
+// Public routes (authenticated)
+router.get('/', authenticateToken, requireAuth, getAllBranches);
+router.get('/:id', authenticateToken, requireAuth, getBranchById);
+router.get('/:id/stats', authenticateToken, requireAuth, getBranchStats);
+router.get('/:id/tasks', authenticateToken, requireAuth, getBranchTasks);
+
+// Admin only routes
+router.post('/', authenticateToken, requireAuth, requireAdmin, createBranch);
+router.put('/:id', authenticateToken, requireAuth, requireAdmin, updateBranch);
+router.delete('/:id', authenticateToken, requireAuth, requireAdmin, deleteBranch);
 
 export default router;
